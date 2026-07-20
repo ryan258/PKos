@@ -126,6 +126,15 @@ class Workspace:
         source = Path(source_path).expanduser()
         if source.is_symlink() or not source.is_dir():
             raise AcquisitionError(f"source is not a regular directory: {source}")
+
+        source_resolved = source.resolve()
+        control_resolved = self.control.resolve()
+        if (
+            source_resolved == control_resolved
+            or source_resolved in control_resolved.parents
+        ):
+            raise AcquisitionError("source directory contains the workspace control path")
+
         self.initialize()
 
         descriptor, temporary_name = tempfile.mkstemp(
@@ -140,7 +149,7 @@ class Workspace:
                 kind=kind,
                 label=label,
                 media_type="application/zip",
-                original_path=str(source.resolve()),
+                original_path=str(source_resolved),
             )
         finally:
             temporary_path.unlink(missing_ok=True)
@@ -150,6 +159,7 @@ class Workspace:
         if not self.ledger.exists():
             return []
         records: List[Dict[str, Any]] = []
+        seen_ids: Dict[str, Dict[str, Any]] = {}
         with self.ledger.open("r", encoding="utf-8") as ledger_file:
             for line_number, line in enumerate(ledger_file, start=1):
                 try:
@@ -158,7 +168,14 @@ class Workspace:
                     raise AcquisitionError(
                         f"invalid acquisition ledger line {line_number}: {error.msg}"
                     ) from error
-                records.append(self._validate_record(record, line_number))
+                validated = self._validate_record(record, line_number)
+                acq_id = validated["id"]
+                if acq_id in seen_ids:
+                    raise AcquisitionError(
+                        f"invalid acquisition ledger line {line_number}: duplicate acquisition ID {acq_id}"
+                    )
+                seen_ids[acq_id] = validated
+                records.append(validated)
         return records
 
     @staticmethod

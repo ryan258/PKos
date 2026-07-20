@@ -114,8 +114,10 @@ class NormalizationTests(unittest.TestCase):
                     "id": "conversation-123",
                     "title": "Authentication design",
                     "create_time": 1_700_000_000,
+                    "current_node": "two",
                     "mapping": {
                         "one": {
+                            "parent": None,
                             "message": {
                                 "author": {"role": "user"},
                                 "create_time": 1_700_000_001,
@@ -123,6 +125,7 @@ class NormalizationTests(unittest.TestCase):
                             }
                         },
                         "two": {
+                            "parent": "one",
                             "message": {
                                 "author": {"role": "assistant"},
                                 "create_time": 1_700_000_002,
@@ -230,6 +233,212 @@ class NormalizationTests(unittest.TestCase):
             self.assertEqual(rebuilt["items"], 1)
             self.assertEqual(before, after)
             self.assertEqual(junk_exists, 0)
+
+    def test_chatgpt_active_branch_preserved(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            export = base / "chatgpt.zip"
+            conversations = [
+                {
+                    "id": "conversation-123",
+                    "title": "Authentication design",
+                    "create_time": 1_700_000_000,
+                    "current_node": "chosen_branch",
+                    "mapping": {
+                        "root_node": {
+                            "parent": None,
+                            "message": {
+                                "author": {"role": "user"},
+                                "create_time": 1_700_000_001,
+                                "content": {"parts": ["Should refresh tokens rotate?"]},
+                            }
+                        },
+                        "discarded_branch": {
+                            "parent": "root_node",
+                            "message": {
+                                "author": {"role": "assistant"},
+                                "create_time": 1_700_000_002,
+                                "content": {"parts": ["No, never rotate them."]},
+                            }
+                        },
+                        "chosen_branch": {
+                            "parent": "root_node",
+                            "message": {
+                                "author": {"role": "assistant"},
+                                "create_time": 1_700_000_003,
+                                "content": {"parts": ["Yes, rotate them after use."]},
+                            }
+                        },
+                    },
+                }
+            ]
+            with zipfile.ZipFile(export, "w") as archive:
+                archive.writestr("conversations.json", json.dumps(conversations))
+            workspace = Workspace(base / "workspace")
+            workspace.acquire_file(export, kind="chatgpt")
+
+            normalize(workspace)
+
+            with sqlite3.connect(workspace.database) as connection:
+                text = connection.execute("SELECT text FROM item_revisions").fetchone()[0]
+            self.assertIn("USER: Should refresh tokens rotate?", text)
+            self.assertIn("ASSISTANT: Yes, rotate them after use.", text)
+            self.assertNotIn("No, never rotate them.", text)
+
+    def test_chatgpt_cycle_raises_normalization_error(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            export = base / "chatgpt.zip"
+            conversations = [
+                {
+                    "id": "conversation-123",
+                    "title": "Authentication design",
+                    "create_time": 1_700_000_000,
+                    "current_node": "two",
+                    "mapping": {
+                        "one": {
+                            "parent": "two",
+                            "message": {
+                                "author": {"role": "user"},
+                                "content": {"parts": ["Looping?"]},
+                            }
+                        },
+                        "two": {
+                            "parent": "one",
+                            "message": {
+                                "author": {"role": "assistant"},
+                                "content": {"parts": ["Yes."]},
+                            }
+                        },
+                    },
+                }
+            ]
+            with zipfile.ZipFile(export, "w") as archive:
+                archive.writestr("conversations.json", json.dumps(conversations))
+            workspace = Workspace(base / "workspace")
+            workspace.acquire_file(export, kind="chatgpt")
+
+            with self.assertRaisesRegex(NormalizationError, "cycle detected"):
+                normalize(workspace)
+
+    def test_chatgpt_invalid_nested_structure_raises_normalization_error(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            export = base / "chatgpt.zip"
+            conversations = [
+                {
+                    "id": "conversation-123",
+                    "title": "Auth",
+                    "current_node": "one",
+                    "mapping": {
+                        "one": {
+                            "parent": None,
+                            "message": {
+                                "author": [{"role": "user"}],
+                                "content": {"parts": ["Hello"]},
+                            }
+                        }
+                    }
+                }
+            ]
+            with zipfile.ZipFile(export, "w") as archive:
+                archive.writestr("conversations.json", json.dumps(conversations))
+            workspace = Workspace(base / "workspace")
+            workspace.acquire_file(export, kind="chatgpt")
+
+            with self.assertRaisesRegex(NormalizationError, "is not a dictionary"):
+                normalize(workspace)
+
+    def test_duplicate_archive_entry_path_raises_normalization_error(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            archive_path = base / "duplicate.zip"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr("a/b.txt", "content 1")
+                archive.writestr("a\\b.txt", "content 2")
+            workspace = Workspace(base / "workspace")
+            workspace.acquire_file(archive_path, kind="notes")
+
+            with self.assertRaisesRegex(NormalizationError, "duplicate archive entry path"):
+                normalize(workspace)
+
+    def test_chatgpt_missing_current_node_raises_normalization_error(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            export = base / "chatgpt.zip"
+            conversations = [
+                {
+                    "id": "conversation-123",
+                    "title": "Auth",
+                    "mapping": {
+                        "one": {
+                            "parent": None,
+                            "message": {
+                                "author": {"role": "user"},
+                                "content": {"parts": ["Hello"]},
+                            }
+                        }
+                    }
+                }
+            ]
+            with zipfile.ZipFile(export, "w") as archive:
+                archive.writestr("conversations.json", json.dumps(conversations))
+            workspace = Workspace(base / "workspace")
+            workspace.acquire_file(export, kind="chatgpt")
+
+            with self.assertRaisesRegex(NormalizationError, "current_node is missing"):
+                normalize(workspace)
+
+    def test_chatgpt_extreme_create_time_raises_normalization_error(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            export = base / "chatgpt.zip"
+            conversations = [
+                {
+                    "id": "conversation-123",
+                    "title": "Auth",
+                    "create_time": 9_999_999_999_999,  # Very extreme timestamp
+                    "current_node": "one",
+                    "mapping": {
+                        "one": {
+                            "parent": None,
+                            "message": {
+                                "author": {"role": "user"},
+                                "content": {"parts": ["Hello"]},
+                            }
+                        }
+                    }
+                }
+            ]
+            with zipfile.ZipFile(export, "w") as archive:
+                archive.writestr("conversations.json", json.dumps(conversations))
+            workspace = Workspace(base / "workspace")
+            workspace.acquire_file(export, kind="chatgpt")
+
+            with self.assertRaisesRegex(NormalizationError, "invalid conversation create_time"):
+                normalize(workspace)
+
+    def test_chatgpt_falsy_mapping_raises_normalization_error(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            export = base / "chatgpt.zip"
+
+            for index, malformed_mapping in enumerate(([], "", False)):
+                conversations = [
+                    {
+                        "id": "conversation-123",
+                        "title": "Auth",
+                        "mapping": malformed_mapping
+                    }
+                ]
+                with zipfile.ZipFile(export, "w") as archive:
+                    archive.writestr("conversations.json", json.dumps(conversations))
+
+                workspace = Workspace(base / f"workspace_{index}")
+                workspace.acquire_file(export, kind="chatgpt")
+
+                with self.assertRaisesRegex(NormalizationError, "mapping must be a dictionary"):
+                    normalize(workspace)
 
 
 if __name__ == "__main__":

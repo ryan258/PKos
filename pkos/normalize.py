@@ -166,6 +166,8 @@ def _validated_archive_entries(archive: zipfile.ZipFile) -> Dict[str, zipfile.Zi
         total_bytes += info.file_size
         if total_bytes > MAX_ARCHIVE_TOTAL_BYTES:
             raise NormalizationError("archive expands beyond the configured size limit")
+        if name in entries:
+            raise NormalizationError(f"duplicate archive entry path: {name}")
         entries[name] = info
     return entries
 
@@ -201,24 +203,68 @@ def _chatgpt_records(
         native_id = str(conversation.get("id") or f"conversation-{index}")
         title = str(conversation.get("title") or "Untitled conversation")
         messages = []
-        mapping = conversation.get("mapping") or {}
-        if isinstance(mapping, dict):
-            nodes = sorted(
-                mapping.items(),
-                key=lambda pair: (
-                    ((pair[1] or {}).get("message") or {}).get("create_time") or 0,
-                    pair[0],
-                ),
-            )
-            for _, node in nodes:
-                message = (node or {}).get("message") if isinstance(node, dict) else None
-                if isinstance(message, dict):
-                    rendered = _message_text(message)
-                    if rendered:
-                        messages.append(rendered)
+        mapping = conversation.get("mapping")
+        if mapping is None:
+            mapping = {}
+        if not isinstance(mapping, dict):
+            raise NormalizationError(f"ChatGPT conversation {index} mapping must be a dictionary")
+
+        current_node_id = conversation.get("current_node")
+        if current_node_id is None and mapping:
+            raise NormalizationError(f"ChatGPT conversation {index} mapping is non-empty but current_node is missing")
+
+        path_nodes = []
+        visited = set()
+        node_id = current_node_id
+        while node_id is not None:
+            if not isinstance(node_id, str):
+                raise NormalizationError(f"invalid node ID in conversation {index}: {node_id}")
+            if node_id in visited:
+                raise NormalizationError(f"cycle detected in conversation {index} mapping at node {node_id}")
+            if node_id not in mapping:
+                raise NormalizationError(f"missing node {node_id} in conversation {index} mapping")
+
+            node = mapping[node_id]
+            if not isinstance(node, dict):
+                raise NormalizationError(f"node {node_id} in conversation {index} mapping is not a dictionary")
+
+            parent = node.get("parent")
+            if parent is not None and not isinstance(parent, str):
+                raise NormalizationError(f"invalid parent ID in node {node_id} in conversation {index}: {parent}")
+
+            message = node.get("message")
+            if message is not None:
+                if not isinstance(message, dict):
+                    raise NormalizationError(f"message in node {node_id} in conversation {index} is not a dictionary")
+                author = message.get("author")
+                if author is not None and not isinstance(author, dict):
+                    raise NormalizationError(f"author in node {node_id} in conversation {index} is not a dictionary")
+                content = message.get("content")
+                if content is not None and not isinstance(content, dict):
+                    raise NormalizationError(f"content in node {node_id} in conversation {index} is not a dictionary")
+                if isinstance(content, dict):
+                    parts = content.get("parts")
+                    if parts is not None and not isinstance(parts, list):
+                        raise NormalizationError(f"parts in node {node_id} in conversation {index} is not a list")
+
+            visited.add(node_id)
+            path_nodes.append(node)
+            node_id = parent
+
+        path_nodes.reverse()
+        for node in path_nodes:
+            message = node.get("message")
+            if isinstance(message, dict):
+                rendered = _message_text(message)
+                if rendered:
+                    messages.append(rendered)
+
         created_at = conversation.get("create_time")
         if isinstance(created_at, (int, float)):
-            created_at = datetime.fromtimestamp(created_at, timezone.utc).isoformat()
+            try:
+                created_at = datetime.fromtimestamp(created_at, timezone.utc).isoformat()
+            except (OverflowError, ValueError, OSError) as error:
+                raise NormalizationError(f"invalid conversation create_time in conversation {index}: {error}") from error
         else:
             created_at = None
         records.append(

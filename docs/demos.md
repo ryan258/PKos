@@ -168,6 +168,8 @@ The full record is richer — `item_id`, `chunk_id`, `score`, `snippet`, `kind`,
 [
   {
     "acquisition_id": "b2c28fd1-b7f8-444f-b4b4-ca05f950d5ea",
+    "chunk_id": "e3a5ca93-a385-5d71-881f-c26c6d11e09a",
+    "item_id": "3b29c922-26db-53df-b461-827d53b27b58",
     "kind": "chatgpt",
     "original_path": ".../chatgpt.zip::conversations.json#c-88",
     "score": -1.0345952821570066,
@@ -243,7 +245,11 @@ time pkos --root ./ws normalize
 ```
 
 ```text
-processed items: 5
+acquisitions: 4
+items: 5
+revisions: 5
+chunks: 8
+failures: 0
 pkos --root ./ws normalize   0.04s user 0.01s system  0.072 total
 ```
 
@@ -280,9 +286,10 @@ pkos --root ./ws --json status
 {
   "acquisitions": 3,
   "completed_jobs": 2,
-  "failed_jobs": 1,
   "database_exists": true,
-  "last_acquired_at": "2026-07-20T01:22:32.456410+00:00"
+  "failed_jobs": 1,
+  "last_acquired_at": "2026-07-20T01:22:32.456410+00:00",
+  "root": "/Users/you/ws"
 }
 ```
 

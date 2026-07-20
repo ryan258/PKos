@@ -135,6 +135,72 @@ class WorkspaceAcquisitionTests(unittest.TestCase):
             raw_object = workspace.root / acquisition["raw_object"]
             self.assertEqual(raw_object.read_text(encoding="utf-8"), "portable storage\n")
 
+    def test_directory_snapshot_rejects_overlapping_paths(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            workspace_path = base / "workspace"
+            workspace = Workspace(workspace_path)
+            workspace.initialize()
+
+            # Case 1: source is parent of control directory (the workspace itself)
+            with self.assertRaisesRegex(AcquisitionError, "contains the workspace control path"):
+                workspace.acquire_directory(workspace_path, kind="notes")
+
+            # Case 2: source is control directory itself
+            with self.assertRaisesRegex(AcquisitionError, "contains the workspace control path"):
+                workspace.acquire_directory(workspace.control, kind="notes")
+
+            # Case 3: source is a safe directory nested under the workspace
+            sub_dir = workspace_path / "imports" / "notes"
+            sub_dir.mkdir(parents=True)
+            (sub_dir / "note.md").write_text("safe import\n", encoding="utf-8")
+            acquisition = workspace.acquire_directory(sub_dir, kind="notes")
+            self.assertEqual(acquisition["media_type"], "application/zip")
+
+    def test_reject_duplicate_acquisition_ids(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            workspace = Workspace(base / "workspace")
+            workspace.initialize()
+
+            common_id = "b18c5ab2-c1a5-4292-a9a6-43f6e655b60d"
+            record1 = {
+                "id": common_id,
+                "acquired_at": "2026-07-20T01:00:00Z",
+                "kind": "notes",
+                "original_path": "/path/to/one.md",
+                "raw_object": "data/raw/objects/11/1111111111111111111111111111111111111111111111111111111111111111",
+                "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+                "bytes": 10,
+                "media_type": "text/markdown",
+            }
+            record2 = {
+                "id": common_id,
+                "acquired_at": "2026-07-20T01:05:00Z",
+                "kind": "notes",
+                "original_path": "/path/to/two.md",
+                "raw_object": "data/raw/objects/22/2222222222222222222222222222222222222222222222222222222222222222",
+                "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                "bytes": 20,
+                "media_type": "text/markdown",
+            }
+
+            # Write both to the ledger
+            with workspace.ledger.open("w", encoding="utf-8") as f:
+                f.write(json.dumps(record1) + "\n")
+                f.write(json.dumps(record2) + "\n")
+
+            with self.assertRaisesRegex(AcquisitionError, "duplicate acquisition ID"):
+                workspace.acquisitions()
+
+            # Write identical duplicates to the ledger
+            with workspace.ledger.open("w", encoding="utf-8") as f:
+                f.write(json.dumps(record1) + "\n")
+                f.write(json.dumps(record1) + "\n")
+
+            with self.assertRaisesRegex(AcquisitionError, "duplicate acquisition ID"):
+                workspace.acquisitions()
+
 
 if __name__ == "__main__":
     unittest.main()
