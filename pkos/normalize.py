@@ -64,6 +64,11 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             metadata_json TEXT NOT NULL,
             UNIQUE(item_id, content_checksum)
         );
+        CREATE TABLE IF NOT EXISTS item_acquisitions (
+            item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+            acquisition_id TEXT NOT NULL REFERENCES acquisitions(id),
+            PRIMARY KEY(item_id, acquisition_id)
+        );
         CREATE TABLE IF NOT EXISTS chunks (
             id TEXT UNIQUE NOT NULL,
             revision_id TEXT NOT NULL REFERENCES item_revisions(id) ON DELETE CASCADE,
@@ -278,7 +283,7 @@ def _records_for(workspace: Workspace, acquisition: Dict[str, Any]) -> List[Dict
             raise NormalizationError("source text is not UTF-8") from error
         return [
             {
-                "native_id": "file",
+                "native_id": acquisition["original_path"],
                 "title": acquisition.get("label") or Path(acquisition["original_path"]).name,
                 "created_at": None,
                 "original_path": acquisition["original_path"],
@@ -328,6 +333,10 @@ def _store_record(
             record["created_at"],
             record["original_path"],
         ),
+    )
+    connection.execute(
+        "INSERT OR IGNORE INTO item_acquisitions (item_id, acquisition_id) VALUES (?, ?)",
+        (item_id, acquisition["id"]),
     )
     connection.execute(
         """

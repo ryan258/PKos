@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pkos.storage import AcquisitionError, Workspace
 
@@ -68,6 +69,21 @@ class WorkspaceAcquisitionTests(unittest.TestCase):
 
             with self.assertRaisesRegex(AcquisitionError, "symbolic link"):
                 workspace.acquire_directory(source, kind="notes")
+
+    def test_interrupted_copy_never_leaves_a_partial_raw_object(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            source = base / "source.md"
+            source.write_text("must be copied atomically\n", encoding="utf-8")
+            workspace = Workspace(base / "workspace")
+
+            with patch("pkos.storage.shutil.copyfileobj", side_effect=OSError("interrupted")):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    workspace.acquire_file(source, kind="notes")
+
+            raw_files = [path for path in workspace.raw_objects.rglob("*") if path.is_file()]
+            self.assertEqual(raw_files, [])
+            self.assertEqual(workspace.acquisitions(), [])
 
 
 if __name__ == "__main__":

@@ -49,6 +49,7 @@ are versioned in code. Foundation tables are:
 
 - `acquisitions`: imported ledger entries used for joins and validation.
 - `items`: stable logical records derived from an acquisition.
+- `item_acquisitions`: provenance edges between records and acquisition events.
 - `item_revisions`: immutable extracted text and metadata for an item.
 - `chunks`: deterministic text chunks used by retrieval.
 - `chunks_fts`: an FTS5 external-content index over chunks.

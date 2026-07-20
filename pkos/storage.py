@@ -128,16 +128,22 @@ class Workspace:
 
     @staticmethod
     def _copy_object_once(source: Path, target: Path, checksum: str) -> None:
+        descriptor, temporary_name = tempfile.mkstemp(prefix=".pkos-object-", dir=target.parent)
+        temporary_path = Path(temporary_name)
         try:
-            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            if checksum_file(target) != checksum:
-                raise AcquisitionError(f"raw object failed checksum validation: {target}")
-            return
-        with os.fdopen(descriptor, "wb") as target_file, source.open("rb") as source_file:
-            shutil.copyfileobj(source_file, target_file, length=1024 * 1024)
-            target_file.flush()
-            os.fsync(target_file.fileno())
+            with os.fdopen(descriptor, "wb") as target_file, source.open("rb") as source_file:
+                shutil.copyfileobj(source_file, target_file, length=1024 * 1024)
+                target_file.flush()
+                os.fsync(target_file.fileno())
+            if checksum_file(temporary_path) != checksum:
+                raise AcquisitionError(f"copied raw object failed checksum validation: {source}")
+            try:
+                os.link(temporary_path, target)
+            except FileExistsError:
+                if checksum_file(target) != checksum:
+                    raise AcquisitionError(f"raw object failed checksum validation: {target}")
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
     def _append_record(self, record: Dict[str, Any]) -> None:
         encoded = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode(

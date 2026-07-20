@@ -59,6 +59,31 @@ class QueryTests(unittest.TestCase):
             self.assertEqual(workspace_status["acquisitions"], 1)
             self.assertEqual(workspace_status["failed_jobs"], 0)
 
+    def test_identical_text_at_different_paths_keeps_distinct_provenance(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            first_source = base / "first.md"
+            second_source = base / "second.md"
+            first_source.write_text("A shared retrieval phrase.\n", encoding="utf-8")
+            second_source.write_text("A shared retrieval phrase.\n", encoding="utf-8")
+            workspace = Workspace(base / "workspace")
+            first_acquisition = workspace.acquire_file(first_source, kind="notes")
+            second_acquisition = workspace.acquire_file(second_source, kind="notes")
+            normalize(workspace)
+
+            results = search(workspace, "shared retrieval phrase", limit=5)
+
+            citations = {
+                result["original_path"]: result["acquisition_id"] for result in results
+            }
+            self.assertEqual(
+                citations,
+                {
+                    str(first_source.resolve()): first_acquisition["id"],
+                    str(second_source.resolve()): second_acquisition["id"],
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

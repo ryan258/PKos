@@ -46,8 +46,9 @@ def search(workspace: Workspace, query: str, *, limit: int = 10) -> List[Dict[st
                 i.kind,
                 i.original_path,
                 (
-                    SELECT a.id FROM acquisitions a
-                    WHERE a.sha256 = i.source_checksum
+                    SELECT a.id FROM item_acquisitions ia
+                    JOIN acquisitions a ON a.id = ia.acquisition_id
+                    WHERE ia.item_id = i.id
                     ORDER BY a.acquired_at, a.id LIMIT 1
                 ) AS acquisition_id,
                 c.id AS chunk_id,
