@@ -44,6 +44,74 @@ objects, and unsupported formats fail visibly.
 `data/raw/` and `data/control/` are the backup boundary. `data/derived/` can be
 deleted and recreated with `pkos rebuild`.
 
+## Saving and Refreshing Claude Data
+
+The following diagram defines the target hierarchy for saving authored material
+and refreshing a cumulative Claude data export. It is an architectural contract,
+not a claim that Claude import or Obsidian rendering ships in the foundation
+release.
+
+```mermaid
+flowchart TD
+    SAVE{"What are you saving?"}
+
+    subgraph INPUT["Capture layer"]
+        NOTE["Your thought, decision, or authored note"]
+        EXPORT["Claude data export ZIP"]
+        INBOX["Temporary import inbox<br/>outside the Obsidian vault"]
+    end
+
+    subgraph CANONICAL["Canonical sources — preserve and back up"]
+        HUMAN["Obsidian /Notes<br/>human-authored and editable"]
+        RECONCILE["Reconcile conversations by stable identity<br/>Claude account + conversation ID"]
+        ARCHIVE["PKOS source records + control<br/>conversation revisions and provenance"]
+    end
+
+    subgraph DERIVED["Derived state — safe to rebuild"]
+        DATABASE["PKOS SQLite and search index"]
+        RENDERER["Vault renderer + manifest<br/>one stable path per logical item"]
+        GENERATED["Obsidian /_PKOS<br/>managed, read-only generated notes"]
+    end
+
+    SAVE -->|"My own knowledge"| NOTE
+    NOTE -->|"save and edit"| HUMAN
+    HUMAN -->|"ingest changed human notes only"| ARCHIVE
+
+    SAVE -->|"Claude conversation history"| EXPORT
+    EXPORT --> INBOX
+    INBOX -->|"validate and import"| RECONCILE
+    RECONCILE -->|"new conversation → add<br/>existing conversation → new revision"| ARCHIVE
+    INBOX -->|"after verified import"| DISCARD["Delete or replace transfer ZIP"]
+
+    ARCHIVE --> DATABASE
+    DATABASE --> RENDERER
+    RENDERER -->|"same stable ID → replace same file"| GENERATED
+
+    NEXT["Next cumulative Claude export"] --> INBOX
+    GENERATED -.->|"never ingest this folder back into PKOS"| EXCLUDE["Excluded from source ingestion"]
+```
+
+The ownership rules are:
+
+- Claude export ZIPs are temporary transfer bundles and never belong in the
+  Obsidian vault.
+- `/Notes` contains canonical, human-authored, editable notes.
+- `/_PKOS` contains PKOS-managed notes that can be replaced or rebuilt.
+- Refreshed Claude conversations use a stable logical identity based on the
+  Claude account and conversation ID, not the export ZIP checksum.
+- The vault renderer uses that identity and a manifest to replace an existing
+  managed note rather than create a duplicate.
+- Only human-authored vault paths are ingested as sources; `/_PKOS` is always
+  excluded to prevent a derived-content feedback loop.
+- A transfer ZIP is deleted or replaced only after the canonical conversation
+  records and provenance have been verified.
+
+The foundation does not implement this refresh loop yet. Claude parsing remains
+deferred, and current item identity includes the acquisition checksum. Before
+Obsidian synchronization ships, PKOS needs conversation-level canonical storage,
+stable identity independent of the cumulative export ZIP, a managed-vault
+manifest, and an explicit transfer-bundle retention policy.
+
 ## Requirements
 
 - Python 3.9 or newer

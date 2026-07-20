@@ -1,0 +1,4 @@
+interface:
+  display_name: "PKOS Ingest"
+  short_description: "Preserve and normalize sources into PKOS"
+  default_prompt: "Use $pkos-ingest to preserve files or folders in my PKOS workspace."
