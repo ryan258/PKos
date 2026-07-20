@@ -1,112 +1,127 @@
 # PKOS — Personal Knowledge Operating System
 
-A **local-first knowledge platform** that ingests everything you've made — 433+ GitHub repositories, ChatGPT exports, Claude exports, Obsidian notes, documents — and builds an AI on top of it that understands your work well enough to answer questions about it.
+PKOS is a local-first system for preserving and searching the work you have
+created across notes, documents, source repositories, and AI conversations.
+Its first working release focuses on trust: immutable source acquisitions,
+durable provenance, deterministic normalization, and cited local search.
 
-Not an archive. A collaborator with a perfect memory of your history.
+The project is usable today as a Python CLI. AI enrichment, embeddings,
+Obsidian rendering, and large-scale GitHub ingestion remain deliberate later
+milestones rather than simulated features.
 
-## Core Principles
+## What Works
 
-**1. Raw data is sacred.** Original exports are never modified. Everything else — summaries, tags, links, embeddings — is *generated* and can be regenerated when your prompts or models improve. Delete `data/derived/` at any time and rebuild it; you lose nothing.
+- Content-addressed immutable storage for files.
+- Deterministic ZIP snapshots of directories.
+- Append-only JSON Lines acquisition ledger.
+- Plain-text, Markdown, generic text ZIP, and ChatGPT export normalization.
+- Stable item, revision, and chunk identifiers.
+- SQLite FTS5 search with source paths and acquisition IDs.
+- Rebuild of the disposable database from raw objects and provenance.
+- Workspace health, failure, and record-count reporting.
+- Human-readable and JSON command output.
 
-**2. Data is separate from presentation.** Obsidian is a front end, not the database. The knowledge store is plain Markdown + one SQLite file. Leave Obsidian tomorrow and nothing breaks.
+## Trust Model
 
-**3. Everything has an identity.** Organization is by *entity* (project, technology, person, decision, conversation, idea), not by folder. Every item gets a stable UUID and becomes a linkable object.
-
-**4. Longevity over cleverness.** The whole system is plain text, SQLite, and Python scripts. Every format used here will be readable in 20 years.
-
-## Architecture
-
-```
-Raw Sources          GitHub repos · ChatGPT export · Claude export · docs · notes
+```text
+Source material
+      │ acquire (copy + checksum)
+      ▼
+data/raw/objects/              immutable, content-addressed bytes
+data/control/acquisitions.jsonl append-only provenance
+      │ normalize (deterministic)
+      ▼
+data/derived/pkos.db           disposable SQLite + FTS5 index
       │
-Ingestion            import → normalize → UUIDs → metadata → relationships
-      │
-Knowledge Layer      Markdown files · SQLite (metadata + FTS5 + vectors) · git history
-      │
-Intelligence         summaries · tags · cross-links · semantic search · timeline · decisions
-      │
-Interfaces           Obsidian vault · CLI (`pkos`) · local AI chat (Ollama) · future web UI
-```
-
-## The Stack (deliberately boring)
-
-| Concern | Choice | Why |
-|---|---|---|
-| Storage | Markdown files + one SQLite db | Zero servers, survives decades, git-friendly |
-| Full-text search | SQLite FTS5 | Built into SQLite, no service to run |
-| Vector search | `sqlite-vec` extension | Embeddings live in the same db file |
-| Embeddings & summaries | Ollama (local models) | Free, private, offline |
-| Glue | Python 3 + uv | One language, scripts not services |
-| Knowledge graph | `links` table in SQLite | A graph is just an edge table |
-| Version history | git | Already the best tool for it |
-| Front end | Obsidian reading `vault/` | Great UI, holds no unique data |
-| Automation | launchd + a `pkos sync` command | macOS-native, no daemon to babysit |
-
-Skipped on purpose: Postgres, Neo4j, LangChain, Docker, any cloud service. Each can be added later if SQLite measurably falls short; none is needed to start.
-
-## Repository Layout
-
-```
-PKos/
-├── README.md
-├── ROADMAP.md
-├── pkos/                  # the Python package (ingest, enrich, search, cli)
-├── data/
-│   ├── raw/               # ⚠️ append-only, never modified
-│   │   ├── github/        # cloned/mirrored repos (bare mirrors)
-│   │   ├── chatgpt/       # dated export zips, untouched
-│   │   ├── claude/        # dated export zips, untouched
-│   │   ├── docs/          # PDFs and documents
-│   │   └── notes/         # snapshots of existing notes
-│   └── derived/           # 🔁 fully regenerable
-│       ├── vault/         # generated Markdown — open this in Obsidian
-│       ├── pkos.db        # SQLite: items, entities, links, FTS5, vectors
-│       └── logs/
-└── prompts/               # versioned prompt templates for enrichment
+      ▼
+pkos search                    cited local retrieval
 ```
 
-## Data Model (three tables carry the system)
+PKOS never executes acquired content, follows links from it, or extracts archive
+entries onto disk. Unsafe ZIP paths, symlinks in directory snapshots, corrupt
+objects, and unsupported formats fail visibly.
 
-- **items** — every atomic thing: a conversation, a repo, a note, a document. Columns: `uuid, source, type, title, created_at, path, checksum, metadata_json`.
-- **entities** — the nouns: projects, technologies, people, companies, decisions, ideas.
-- **links** — edges: `from_uuid, to_uuid, kind, confidence`. This *is* the knowledge graph.
+`data/raw/` and `data/control/` are the backup boundary. `data/derived/` can be
+deleted and recreated with `pkos rebuild`.
 
-FTS5 indexes item text; `sqlite-vec` holds one embedding per chunk. One file, everything joinable.
+## Requirements
+
+- Python 3.9 or newer
+- SQLite compiled with FTS5 (included with current macOS Python)
+- [`uv`](https://docs.astral.sh/uv/) for the documented development workflow
+
+Ollama and Obsidian are not required for the foundation release.
 
 ## Quickstart
 
+From this repository:
+
 ```bash
-# 1. Tools (once)
-brew install git gh python uv ollama
-brew install --cask obsidian
-ollama pull llama3.1 && ollama pull nomic-embed-text
+# Show available commands.
+uv run python -m pkos --help
 
-# 2. Ingest raw sources (append-only)
-pkos ingest github        # mirrors all repos via gh
-pkos ingest chatgpt ~/Downloads/chatgpt-export.zip
-pkos ingest claude  ~/Downloads/claude-export.zip
-pkos ingest notes   ~/path/to/existing/notes
+# Choose a workspace. It can be this checkout or another directory.
+uv run python -m pkos --root ./demo init
 
-# 3. Build the knowledge layer
-pkos normalize            # raw → items with UUIDs + metadata
-pkos enrich               # summaries, tags, entities, links (Ollama)
-pkos embed                # embeddings into sqlite-vec
-pkos render               # generate data/derived/vault/ for Obsidian
+# Preserve source material. The original is read but never changed.
+uv run python -m pkos --root ./demo ingest file ~/notes/decision.md --kind notes
+uv run python -m pkos --root ./demo ingest directory ~/notes --kind notes
+uv run python -m pkos --root ./demo ingest file ~/Downloads/chatgpt.zip --kind chatgpt
 
-# 4. Use it
-pkos search "authentication"          # semantic + full-text
-pkos ask "where did I discuss JWT refresh tokens?"
-pkos timeline my-project
-open data/derived/vault                # point Obsidian here
+# Create deterministic derived records and search them.
+uv run python -m pkos --root ./demo normalize
+uv run python -m pkos --root ./demo search "authentication design"
+
+# Inspect health and prove rebuildability.
+uv run python -m pkos --root ./demo stats
+uv run python -m pkos --root ./demo status
+uv run python -m pkos --root ./demo rebuild
 ```
 
-## Guarantees
+Add `--json` before the command name for machine-readable output:
 
-- **Reproducible:** `rm -rf data/derived && pkos rebuild` restores everything from raw.
-- **Portable:** the vault is plain Markdown; the db is one SQLite file. Copy the `PKos/` folder and the whole system moves.
-- **Private:** nothing leaves the machine. All AI runs through Ollama.
-- **Tool-independent:** Obsidian, Ollama, even Python are replaceable. The data formats are the contract.
+```bash
+uv run python -m pkos --root ./demo --json search "SQLite"
+```
 
-## Status
+## Supported Inputs
 
-See [ROADMAP.md](ROADMAP.md). Currently: **Phase 0 — planning.**
+| Input | Command | Normalized shape |
+|---|---|---|
+| UTF-8 text or Markdown | `ingest file ... --kind notes` | One item per file |
+| Directory | `ingest directory ...` | Deterministic ZIP; one item per supported text entry |
+| ChatGPT export ZIP | `ingest file ... --kind chatgpt` | One item per conversation |
+| Generic ZIP | `ingest file ...` | One item per `.md`, `.txt`, `.rst`, or `.json` entry |
+
+Nested archives, symlinks, non-UTF-8 text, PDFs, and Claude-specific exports are
+not silently approximated. They produce an explicit error until a tested parser
+exists.
+
+## Development
+
+```bash
+uv run python -m unittest discover -s tests -v
+uv build
+```
+
+The suite uses temporary workspaces and real SQLite databases. It makes no
+network calls and never reads personal source data.
+
+## Storage Note
+
+Bulk GitHub acquisition is intentionally not enabled yet. The current account
+contains 435 repositories and the current system volume does not have enough
+safe headroom for mirrors, source exports, indexes, models, and backups. The next
+scale milestone begins by configuring a dedicated encrypted volume, measuring a
+representative repository pilot, and defining full-versus-metadata indexing.
+
+## Documentation
+
+- [Foundation specification](docs/SPEC.md)
+- [Implementation roadmap](ROADMAP.md)
+- [Original master-plan narrative](project.md)
+
+## Current Status
+
+Foundation vertical slice complete on the `codex/pkos-foundation` branch. See
+the roadmap for verified capabilities and next gates.

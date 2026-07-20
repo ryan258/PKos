@@ -8,7 +8,6 @@ version = "0.1.0"
 description = "A local-first personal knowledge operating system"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
 authors = [{ name = "Ryan Johnson" }]
 dependencies = []
 

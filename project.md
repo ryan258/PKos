@@ -1,4 +1,7 @@
-I've revised it to emphasize longevity, reproducibility, and keeping your data independent of any one tool.
+> Historical vision document. The executable contract is now
+> [docs/SPEC.md](docs/SPEC.md), and verified progress is tracked in
+> [ROADMAP.md](ROADMAP.md). This narrative is preserved as the original product
+> direction rather than edited to imply that future capabilities already ship.
 
 # Master Plan: Personal Knowledge Operating System (PKOS)
 
