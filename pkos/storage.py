@@ -6,6 +6,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -17,6 +18,18 @@ from typing import Any, Dict, List, Optional
 
 class AcquisitionError(ValueError):
     """Raised when source material cannot be safely acquired."""
+
+
+REQUIRED_ACQUISITION_FIELDS = {
+    "id": str,
+    "acquired_at": str,
+    "kind": str,
+    "original_path": str,
+    "raw_object": str,
+    "sha256": str,
+    "bytes": int,
+    "media_type": str,
+}
 
 
 def checksum_file(source_path: Path) -> str:
@@ -119,12 +132,44 @@ class Workspace:
         with self.ledger.open("r", encoding="utf-8") as ledger_file:
             for line_number, line in enumerate(ledger_file, start=1):
                 try:
-                    records.append(json.loads(line))
+                    record = json.loads(line)
                 except json.JSONDecodeError as error:
                     raise AcquisitionError(
                         f"invalid acquisition ledger line {line_number}: {error.msg}"
                     ) from error
+                records.append(self._validate_record(record, line_number))
         return records
+
+    @staticmethod
+    def _validate_record(record: Any, line_number: int) -> Dict[str, Any]:
+        if not isinstance(record, dict):
+            raise AcquisitionError(
+                f"invalid acquisition ledger line {line_number}: expected an object"
+            )
+        missing = sorted(REQUIRED_ACQUISITION_FIELDS.keys() - record.keys())
+        if missing:
+            raise AcquisitionError(
+                f"invalid acquisition ledger line {line_number}: missing {', '.join(missing)}"
+            )
+        for field, expected_type in REQUIRED_ACQUISITION_FIELDS.items():
+            if not isinstance(record[field], expected_type):
+                raise AcquisitionError(
+                    f"invalid acquisition ledger line {line_number}: {field} has the wrong type"
+                )
+        raw_object = Path(record["raw_object"])
+        if raw_object.is_absolute() or ".." in raw_object.parts:
+            raise AcquisitionError(
+                f"invalid acquisition ledger line {line_number}: unsafe raw_object path"
+            )
+        if not re.fullmatch(r"[0-9a-f]{64}", record["sha256"]):
+            raise AcquisitionError(
+                f"invalid acquisition ledger line {line_number}: invalid sha256"
+            )
+        if record["bytes"] < 0 or not record["kind"].strip():
+            raise AcquisitionError(
+                f"invalid acquisition ledger line {line_number}: invalid source metadata"
+            )
+        return record
 
     @staticmethod
     def _copy_object_once(source: Path, target: Path, checksum: str) -> None:

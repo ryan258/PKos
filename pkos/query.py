@@ -25,10 +25,11 @@ def _connection(workspace: Workspace) -> sqlite3.Connection:
 
 
 def _match_expression(query: str) -> str:
+    # Word extraction removes FTS operators and quoting syntax before MATCH.
     tokens = re.findall(r"[^\W_]+", query, flags=re.UNICODE)
     if not tokens:
         raise QueryError("search query must contain at least one word")
-    return " OR ".join(f'"{token.replace(chr(34), chr(34) * 2)}"' for token in tokens)
+    return " AND ".join(f'"{token}"' for token in tokens)
 
 
 def search(workspace: Workspace, query: str, *, limit: int = 10) -> List[Dict[str, Any]]:

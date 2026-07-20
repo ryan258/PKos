@@ -78,6 +78,41 @@ class NormalizationTests(unittest.TestCase):
             self.assertIn("USER: Should refresh tokens rotate?", text)
             self.assertIn("ASSISTANT: Yes, rotate them after use.", text)
 
+    def test_chatgpt_export_finds_nested_conversations_file(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            export = base / "chatgpt.zip"
+            conversations = [{"id": "nested-123", "title": "Nested export", "mapping": {}}]
+            with zipfile.ZipFile(export, "w") as archive:
+                archive.writestr("export/conversations.json", json.dumps(conversations))
+            workspace = Workspace(base / "workspace")
+            workspace.acquire_file(export, kind="chatgpt")
+
+            normalize(workspace)
+
+            with sqlite3.connect(workspace.database) as connection:
+                item = connection.execute("SELECT native_id, title FROM items").fetchone()
+            self.assertEqual(item, ("nested-123", "Nested export"))
+
+    def test_chatgpt_export_without_conversations_fails_visibly(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            export = base / "chatgpt.zip"
+            with zipfile.ZipFile(export, "w") as archive:
+                archive.writestr("user.json", '{"name":"Example"}')
+                archive.writestr("chat.html", "<p>Not canonical conversation data</p>")
+            workspace = Workspace(base / "workspace")
+            workspace.acquire_file(export, kind="chatgpt")
+
+            with self.assertRaisesRegex(
+                NormalizationError, "does not contain conversations.json"
+            ):
+                normalize(workspace)
+
+            with sqlite3.connect(workspace.database) as connection:
+                item_count = connection.execute("SELECT count(*) FROM items").fetchone()[0]
+            self.assertEqual(item_count, 0)
+
     def test_unsafe_archive_path_fails_visibly(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             base = Path(temporary_directory)

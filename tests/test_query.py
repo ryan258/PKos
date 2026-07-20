@@ -28,7 +28,7 @@ class QueryTests(unittest.TestCase):
             self.assertEqual(results[0]["acquisition_id"], acquisition["id"])
             self.assertIn("[refresh]", results[0]["snippet"].lower())
 
-    def test_search_treats_fts_punctuation_as_text(self):
+    def test_search_strips_fts_punctuation(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             base = Path(temporary_directory)
             source = base / "query.md"
@@ -37,9 +37,27 @@ class QueryTests(unittest.TestCase):
             workspace.acquire_file(source, kind="notes")
             normalize(workspace)
 
-            results = search(workspace, 'SQLite OR ("broken', limit=5)
+            results = search(workspace, 'SQLite () ""', limit=5)
 
             self.assertEqual(results[0]["title"], "query.md")
+
+    def test_search_requires_every_query_term(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            workspace = Workspace(base / "workspace")
+            for name, text in (
+                ("authentication.md", "Authentication requires careful review.\n"),
+                ("design.md", "Design documents explain tradeoffs.\n"),
+                ("both.md", "Authentication design uses rotating tokens.\n"),
+            ):
+                source = base / name
+                source.write_text(text, encoding="utf-8")
+                workspace.acquire_file(source, kind="notes")
+            normalize(workspace)
+
+            results = search(workspace, "authentication design", limit=5)
+
+            self.assertEqual([result["title"] for result in results], ["both.md"])
 
     def test_stats_and_status_report_real_workspace_state(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

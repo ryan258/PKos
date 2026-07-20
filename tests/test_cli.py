@@ -57,6 +57,20 @@ class CliTests(unittest.TestCase):
             self.assertIn("error:", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
 
+    def test_malformed_ledger_is_reported_without_a_traceback(self):
+        project_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            workspace = Path(temporary_directory) / "workspace"
+            ledger = workspace / "data" / "control" / "acquisitions.jsonl"
+            ledger.parent.mkdir(parents=True)
+            ledger.write_text('{"id":"missing-required-fields"}\n', encoding="utf-8")
+
+            result = self.run_cli(project_root, workspace, "status")
+
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("invalid acquisition ledger line 1", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

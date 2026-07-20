@@ -229,7 +229,7 @@ def _chatgpt_records(
                 "native_id": native_id,
                 "title": title,
                 "created_at": created_at,
-                "original_path": f'{acquisition["original_path"]}::conversations.json#{native_id}',
+                "original_path": f'{acquisition["original_path"]}::{entry.filename}#{native_id}',
                 "text": f"# {title}\n\n" + "\n\n".join(messages),
                 "metadata": {"format": "chatgpt", "message_count": len(messages)},
             }
@@ -241,9 +241,21 @@ def _archive_records(raw_path: Path, acquisition: Dict[str, Any]) -> List[Dict[s
     try:
         with zipfile.ZipFile(raw_path) as archive:
             entries = _validated_archive_entries(archive)
-            chatgpt_entry = entries.get("conversations.json")
-            if acquisition["kind"] == "chatgpt" and chatgpt_entry:
-                return _chatgpt_records(archive, chatgpt_entry, acquisition)
+            if acquisition["kind"] == "chatgpt":
+                chatgpt_entries = [
+                    info
+                    for name, info in entries.items()
+                    if PurePosixPath(name).name == "conversations.json"
+                ]
+                if not chatgpt_entries:
+                    raise NormalizationError(
+                        "ChatGPT export does not contain conversations.json"
+                    )
+                if len(chatgpt_entries) > 1:
+                    raise NormalizationError(
+                        "ChatGPT export contains multiple conversations.json files"
+                    )
+                return _chatgpt_records(archive, chatgpt_entries[0], acquisition)
             records = []
             for name, info in sorted(entries.items()):
                 if Path(name).suffix.lower() not in TEXT_SUFFIXES:
