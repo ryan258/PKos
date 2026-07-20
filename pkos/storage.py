@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import errno
 import json
 import mimetypes
 import os
 import re
 import shutil
+import stat
 import tempfile
 import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, BinaryIO, Dict, List, Optional
 
 
 class AcquisitionError(ValueError):
@@ -30,6 +32,21 @@ REQUIRED_ACQUISITION_FIELDS = {
     "bytes": int,
     "media_type": str,
 }
+
+
+class _HashingReader:
+    """File wrapper that hashes exactly the bytes copied from a source."""
+
+    def __init__(self, source_file: BinaryIO) -> None:
+        self.source_file = source_file
+        self.digest = hashlib.sha256()
+        self.bytes_read = 0
+
+    def read(self, size: int = -1) -> bytes:
+        block = self.source_file.read(size)
+        self.digest.update(block)
+        self.bytes_read += len(block)
+        return block
 
 
 def checksum_file(source_path: Path) -> str:
@@ -77,10 +94,13 @@ class Workspace:
             raise AcquisitionError("source kind must not be empty")
 
         self.initialize()
-        checksum = checksum_file(source)
-        object_path = self.raw_objects / checksum[:2] / checksum
-        object_path.parent.mkdir(parents=True, exist_ok=True)
-        self._copy_object_once(source, object_path, checksum)
+        temporary_path, checksum, byte_count = self._stage_source(source)
+        try:
+            object_path = self.raw_objects / checksum[:2] / checksum
+            object_path.parent.mkdir(parents=True, exist_ok=True)
+            self._install_staged_object(temporary_path, object_path, checksum)
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
         guessed_type = mimetypes.guess_type(source.name)[0]
         record: Dict[str, Any] = {
@@ -90,7 +110,7 @@ class Workspace:
             "original_path": original_path or str(source.resolve()),
             "raw_object": object_path.relative_to(self.root).as_posix(),
             "sha256": checksum,
-            "bytes": source.stat().st_size,
+            "bytes": byte_count,
             "media_type": media_type or guessed_type or "application/octet-stream",
             "label": label,
         }
@@ -105,7 +125,6 @@ class Workspace:
         if source.is_symlink() or not source.is_dir():
             raise AcquisitionError(f"source is not a regular directory: {source}")
         self.initialize()
-        self._validate_directory(source)
 
         descriptor, temporary_name = tempfile.mkstemp(
             prefix="pkos-snapshot-", suffix=".zip", dir=str(self.control)
@@ -171,24 +190,62 @@ class Workspace:
             )
         return record
 
-    @staticmethod
-    def _copy_object_once(source: Path, target: Path, checksum: str) -> None:
-        descriptor, temporary_name = tempfile.mkstemp(prefix=".pkos-object-", dir=target.parent)
+    def _stage_source(self, source: Path) -> tuple[Path, str, int]:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=".pkos-object-", dir=self.raw_objects
+        )
         temporary_path = Path(temporary_name)
         try:
-            with os.fdopen(descriptor, "wb") as target_file, source.open("rb") as source_file:
-                shutil.copyfileobj(source_file, target_file, length=1024 * 1024)
+            with os.fdopen(descriptor, "wb") as target_file, self._open_regular_file(
+                source
+            ) as source_file:
+                hashing_reader = _HashingReader(source_file)
+                shutil.copyfileobj(hashing_reader, target_file, length=1024 * 1024)
                 target_file.flush()
                 os.fsync(target_file.fileno())
-            if checksum_file(temporary_path) != checksum:
-                raise AcquisitionError(f"copied raw object failed checksum validation: {source}")
-            try:
-                os.link(temporary_path, target)
-            except FileExistsError:
-                if checksum_file(target) != checksum:
-                    raise AcquisitionError(f"raw object failed checksum validation: {target}")
-        finally:
+            return temporary_path, hashing_reader.digest.hexdigest(), hashing_reader.bytes_read
+        except BaseException:
             temporary_path.unlink(missing_ok=True)
+            raise
+
+    @staticmethod
+    def _install_staged_object(temporary_path: Path, target: Path, checksum: str) -> None:
+        if target.exists():
+            if checksum_file(target) != checksum:
+                raise AcquisitionError(f"raw object failed checksum validation: {target}")
+            return
+        try:
+            os.link(temporary_path, target)
+        except FileExistsError:
+            if checksum_file(target) != checksum:
+                raise AcquisitionError(f"raw object failed checksum validation: {target}")
+        except OSError as error:
+            unsupported_link_errors = {
+                errno.EXDEV,
+                errno.EPERM,
+                errno.EACCES,
+                errno.ENOSYS,
+                errno.ENOTSUP,
+            }
+            if error.errno not in unsupported_link_errors:
+                raise
+            if target.exists() and checksum_file(target) != checksum:
+                raise AcquisitionError(f"raw object failed checksum validation: {target}")
+            os.replace(temporary_path, target)
+
+    @staticmethod
+    def _open_regular_file(path: Path) -> BinaryIO:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(path, flags)
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise AcquisitionError(f"refusing symbolic link in directory: {path}") from error
+            raise
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            os.close(descriptor)
+            raise AcquisitionError(f"unsupported directory entry: {path}")
+        return os.fdopen(descriptor, "rb")
 
     def _append_record(self, record: Dict[str, Any]) -> None:
         encoded = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode(
@@ -201,20 +258,19 @@ class Workspace:
             os.fsync(ledger_file.fileno())
 
     @staticmethod
-    def _validate_directory(source: Path) -> None:
-        for path in source.rglob("*"):
-            if path.is_symlink():
-                raise AcquisitionError(f"refusing symbolic link in directory: {path}")
-            if not path.is_file() and not path.is_dir():
-                raise AcquisitionError(f"unsupported directory entry: {path}")
-
-    @staticmethod
     def _write_directory_zip(source: Path, destination: Path) -> None:
-        files = sorted(path for path in source.rglob("*") if path.is_file())
+        entries = sorted(source.rglob("*"), key=lambda path: path.relative_to(source).as_posix())
         with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for path in files:
+            for path in entries:
+                if path.is_symlink():
+                    raise AcquisitionError(f"refusing symbolic link in directory: {path}")
+                if path.is_dir():
+                    continue
                 relative_name = path.relative_to(source).as_posix()
                 info = zipfile.ZipInfo(relative_name, date_time=(1980, 1, 1, 0, 0, 0))
                 info.compress_type = zipfile.ZIP_DEFLATED
                 info.external_attr = 0o100600 << 16
-                archive.writestr(info, path.read_bytes())
+                with Workspace._open_regular_file(path) as source_file, archive.open(
+                    info, "w"
+                ) as archive_file:
+                    shutil.copyfileobj(source_file, archive_file, length=1024 * 1024)

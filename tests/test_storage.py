@@ -1,4 +1,5 @@
 import json
+import errno
 import tempfile
 import unittest
 from pathlib import Path
@@ -84,6 +85,53 @@ class WorkspaceAcquisitionTests(unittest.TestCase):
             raw_files = [path for path in workspace.raw_objects.rglob("*") if path.is_file()]
             self.assertEqual(raw_files, [])
             self.assertEqual(workspace.acquisitions(), [])
+
+    def test_directory_swap_to_symlink_is_rejected_during_write(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            source = base / "notes"
+            source.mkdir()
+            victim = source / "note.md"
+            victim.write_text("safe content\n", encoding="utf-8")
+            outside = base / "outside.md"
+            outside.write_text("must not be archived\n", encoding="utf-8")
+            workspace = Workspace(base / "workspace")
+            original_writer = Workspace._write_directory_zip
+
+            def swap_before_write(directory, destination):
+                victim.unlink()
+                victim.symlink_to(outside)
+                return original_writer(directory, destination)
+
+            with patch.object(Workspace, "_write_directory_zip", side_effect=swap_before_write):
+                with self.assertRaisesRegex(AcquisitionError, "symbolic link"):
+                    workspace.acquire_directory(source, kind="notes")
+
+    def test_directory_snapshot_streams_files_instead_of_buffering_them(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            source = base / "notes"
+            source.mkdir()
+            (source / "note.md").write_text("stream me\n", encoding="utf-8")
+            workspace = Workspace(base / "workspace")
+
+            with patch.object(Path, "read_bytes", side_effect=AssertionError("buffered read")):
+                acquisition = workspace.acquire_directory(source, kind="notes")
+
+            self.assertEqual(acquisition["media_type"], "application/zip")
+
+    def test_acquisition_falls_back_when_hardlinks_are_unavailable(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            source = base / "note.md"
+            source.write_text("portable storage\n", encoding="utf-8")
+            workspace = Workspace(base / "workspace")
+
+            with patch("pkos.storage.os.link", side_effect=OSError(errno.EPERM, "no links")):
+                acquisition = workspace.acquire_file(source, kind="notes")
+
+            raw_object = workspace.root / acquisition["raw_object"]
+            self.assertEqual(raw_object.read_text(encoding="utf-8"), "portable storage\n")
 
 
 if __name__ == "__main__":
