@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from pkos.jsonutil import canonical_json
 from pkos.storage import AcquisitionError, Workspace
 
 
@@ -40,6 +41,7 @@ class WorkspaceAcquisitionTests(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             record = json.loads(lines[0])
             self.assertEqual(record, acquisition)
+            self.assertEqual(lines[0], canonical_json(acquisition))
             self.assertEqual(record["label"], "journal")
             self.assertFalse(Path(record["raw_object"]).is_absolute())
 

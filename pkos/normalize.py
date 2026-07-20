@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterable, List, Optional
 
+from .jsonutil import canonical_json
 from .storage import Workspace, checksum_file
 
 
@@ -41,8 +42,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             sha256 TEXT NOT NULL,
             bytes INTEGER NOT NULL,
             media_type TEXT NOT NULL,
-            label TEXT,
-            record_json TEXT NOT NULL
+            label TEXT
         );
         CREATE INDEX IF NOT EXISTS acquisitions_sha256 ON acquisitions(sha256);
 
@@ -84,15 +84,8 @@ def _create_schema(connection: sqlite3.Connection) -> None:
         CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
             INSERT INTO chunks_fts(rowid, text) VALUES (new.rowid, new.text);
         END;
-        CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
-            INSERT INTO chunks_fts(chunks_fts, rowid, text)
-            VALUES ('delete', old.rowid, old.text);
-        END;
-        CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE ON chunks BEGIN
-            INSERT INTO chunks_fts(chunks_fts, rowid, text)
-            VALUES ('delete', old.rowid, old.text);
-            INSERT INTO chunks_fts(rowid, text) VALUES (new.rowid, new.text);
-        END;
+        DROP TRIGGER IF EXISTS chunks_ad;
+        DROP TRIGGER IF EXISTS chunks_au;
         CREATE TABLE IF NOT EXISTS jobs (
             id TEXT PRIMARY KEY,
             acquisition_id TEXT NOT NULL REFERENCES acquisitions(id),
@@ -102,9 +95,14 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             updated_at TEXT NOT NULL,
             UNIQUE(acquisition_id, operation)
         );
-        PRAGMA user_version = 1;
         """
     )
+    acquisition_columns = {
+        row[1] for row in connection.execute("PRAGMA table_info(acquisitions)")
+    }
+    if "record_json" in acquisition_columns:
+        connection.execute("ALTER TABLE acquisitions DROP COLUMN record_json")
+    connection.execute("PRAGMA user_version = 2")
 
 
 def _connect(workspace: Workspace) -> sqlite3.Connection:
@@ -124,8 +122,8 @@ def _sync_acquisitions(
             """
             INSERT OR IGNORE INTO acquisitions
             (id, acquired_at, kind, original_path, raw_object, sha256, bytes,
-             media_type, label, record_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             media_type, label)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 acquisition["id"],
@@ -137,7 +135,6 @@ def _sync_acquisitions(
                 acquisition["bytes"],
                 acquisition["media_type"],
                 acquisition.get("label"),
-                json.dumps(acquisition, sort_keys=True, separators=(",", ":")),
             ),
         )
 
@@ -361,7 +358,7 @@ def _store_record(
             item_id,
             content_checksum,
             record["text"],
-            json.dumps(record["metadata"], sort_keys=True, separators=(",", ":")),
+            canonical_json(record["metadata"]),
         ),
     )
     for chunk in _chunks(record["text"]):
@@ -402,14 +399,23 @@ def _record_job(
 
 
 def normalize(workspace: Workspace) -> Dict[str, int]:
-    """Normalize every acquisition, recording any failure before raising."""
+    """Normalize acquisitions without completed jobs, recording failures."""
     acquisitions = workspace.acquisitions()
     connection = _connect(workspace)
     failures: List[str] = []
     try:
         with connection:
             _sync_acquisitions(connection, acquisitions)
+        completed_acquisitions = {
+            row[0]
+            for row in connection.execute(
+                "SELECT acquisition_id FROM jobs WHERE operation = 'normalize' "
+                "AND status = 'completed'"
+            )
+        }
         for acquisition in acquisitions:
+            if acquisition["id"] in completed_acquisitions:
+                continue
             try:
                 records = _records_for(workspace, acquisition)
                 with connection:

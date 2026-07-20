@@ -35,6 +35,76 @@ class NormalizationTests(unittest.TestCase):
             self.assertEqual(counts, (1, 1, 1))
             self.assertEqual(item, ("decision.md", "notes", str(source.resolve())))
 
+    def test_normalize_skips_completed_acquisitions_but_rebuild_verifies_raw_data(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            source = base / "note.md"
+            source.write_text("trusted source\n", encoding="utf-8")
+            workspace = Workspace(base / "workspace")
+            acquisition = workspace.acquire_file(source, kind="notes")
+            normalize(workspace)
+            raw_object = workspace.root / acquisition["raw_object"]
+            raw_object.write_text("corrupted after normalization\n", encoding="utf-8")
+
+            incremental = normalize(workspace)
+
+            self.assertEqual(incremental["items"], 1)
+            self.assertEqual(incremental["failures"], 0)
+            with self.assertRaisesRegex(NormalizationError, "missing or corrupt"):
+                rebuild(workspace)
+
+    def test_schema_omits_redundant_record_json_and_dead_fts_triggers(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            source = base / "note.md"
+            source.write_text("schema contract\n", encoding="utf-8")
+            workspace = Workspace(base / "workspace")
+            workspace.acquire_file(source, kind="notes")
+
+            normalize(workspace)
+
+            with sqlite3.connect(workspace.database) as connection:
+                acquisition_columns = {
+                    row[1] for row in connection.execute("PRAGMA table_info(acquisitions)")
+                }
+                chunk_triggers = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_master "
+                        "WHERE type = 'trigger' AND tbl_name = 'chunks'"
+                    )
+                }
+            self.assertNotIn("record_json", acquisition_columns)
+            self.assertEqual(chunk_triggers, {"chunks_ai"})
+
+    def test_schema_upgrade_drops_legacy_record_json_column(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            workspace = Workspace(Path(temporary_directory) / "workspace")
+            workspace.initialize()
+            with sqlite3.connect(workspace.database) as connection:
+                connection.execute(
+                    """
+                    CREATE TABLE acquisitions (
+                        id TEXT PRIMARY KEY, acquired_at TEXT NOT NULL,
+                        kind TEXT NOT NULL, original_path TEXT NOT NULL,
+                        raw_object TEXT NOT NULL, sha256 TEXT NOT NULL,
+                        bytes INTEGER NOT NULL, media_type TEXT NOT NULL,
+                        label TEXT, record_json TEXT NOT NULL
+                    )
+                    """
+                )
+                connection.execute("PRAGMA user_version = 1")
+
+            normalize(workspace)
+
+            with sqlite3.connect(workspace.database) as connection:
+                columns = {
+                    row[1] for row in connection.execute("PRAGMA table_info(acquisitions)")
+                }
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+            self.assertNotIn("record_json", columns)
+            self.assertEqual(version, 2)
+
     def test_chatgpt_export_becomes_one_item_per_conversation(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             base = Path(temporary_directory)

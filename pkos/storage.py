@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional
 
+from .jsonutil import canonical_json
+
 
 class AcquisitionError(ValueError):
     """Raised when source material cannot be safely acquired."""
@@ -248,9 +250,7 @@ class Workspace:
         return os.fdopen(descriptor, "rb")
 
     def _append_record(self, record: Dict[str, Any]) -> None:
-        encoded = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode(
-            "utf-8"
-        )
+        encoded = (canonical_json(record) + "\n").encode("utf-8")
         descriptor = os.open(self.ledger, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(descriptor, "ab") as ledger_file:
             ledger_file.write(encoded)

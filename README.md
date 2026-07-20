@@ -68,14 +68,15 @@ uv run python -m pkos --root ./demo ingest file ~/notes/decision.md --kind notes
 uv run python -m pkos --root ./demo ingest directory ~/notes --kind notes
 uv run python -m pkos --root ./demo ingest file ~/Downloads/chatgpt.zip --kind chatgpt
 
-# Create deterministic derived records and search them.
+# Create deterministic derived records and search them. Later normalize runs
+# process only new or previously failed acquisitions.
 uv run python -m pkos --root ./demo normalize
 uv run python -m pkos --root ./demo search "authentication design"
 
 # Inspect health and prove rebuildability.
 uv run python -m pkos --root ./demo stats
 uv run python -m pkos --root ./demo status
-uv run python -m pkos --root ./demo rebuild
+uv run python -m pkos --root ./demo rebuild  # full raw verification + recreation
 ```
 
 Add `--json` before the command name for machine-readable output:
