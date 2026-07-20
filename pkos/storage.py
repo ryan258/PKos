@@ -1,0 +1,169 @@
+"""Immutable acquisition storage and provenance ledger."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import mimetypes
+import os
+import shutil
+import tempfile
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+class AcquisitionError(ValueError):
+    """Raised when source material cannot be safely acquired."""
+
+
+def checksum_file(source_path: Path) -> str:
+    """Return the SHA-256 digest of a file without modifying it."""
+    digest = hashlib.sha256()
+    with source_path.open("rb") as source_file:
+        for block in iter(lambda: source_file.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+class Workspace:
+    """Paths and operations for one self-contained PKOS workspace."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root).expanduser().resolve()
+        self.raw_objects = self.root / "data" / "raw" / "objects"
+        self.control = self.root / "data" / "control"
+        self.ledger = self.control / "acquisitions.jsonl"
+        self.derived = self.root / "data" / "derived"
+        self.database = self.derived / "pkos.db"
+
+    def initialize(self) -> None:
+        """Create workspace directories without replacing existing data."""
+        self.raw_objects.mkdir(parents=True, exist_ok=True)
+        self.control.mkdir(parents=True, exist_ok=True)
+        self.derived.mkdir(parents=True, exist_ok=True)
+
+    def acquire_file(
+        self,
+        source_path: Path,
+        *,
+        kind: str,
+        label: Optional[str] = None,
+        media_type: Optional[str] = None,
+        original_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Copy a regular file into raw storage and append provenance."""
+        source = Path(source_path).expanduser()
+        if source.is_symlink():
+            raise AcquisitionError(f"refusing symbolic link: {source}")
+        if not source.is_file():
+            raise AcquisitionError(f"source is not a regular file: {source}")
+        if not kind.strip():
+            raise AcquisitionError("source kind must not be empty")
+
+        self.initialize()
+        checksum = checksum_file(source)
+        object_path = self.raw_objects / checksum[:2] / checksum
+        object_path.parent.mkdir(parents=True, exist_ok=True)
+        self._copy_object_once(source, object_path, checksum)
+
+        guessed_type = mimetypes.guess_type(source.name)[0]
+        record: Dict[str, Any] = {
+            "id": str(uuid.uuid4()),
+            "acquired_at": datetime.now(timezone.utc).isoformat(),
+            "kind": kind.strip(),
+            "original_path": original_path or str(source.resolve()),
+            "raw_object": object_path.relative_to(self.root).as_posix(),
+            "sha256": checksum,
+            "bytes": source.stat().st_size,
+            "media_type": media_type or guessed_type or "application/octet-stream",
+            "label": label,
+        }
+        self._append_record(record)
+        return record
+
+    def acquire_directory(
+        self, source_path: Path, *, kind: str, label: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Acquire a directory as a deterministic, non-recursive-safe ZIP."""
+        source = Path(source_path).expanduser()
+        if source.is_symlink() or not source.is_dir():
+            raise AcquisitionError(f"source is not a regular directory: {source}")
+        self.initialize()
+        self._validate_directory(source)
+
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix="pkos-snapshot-", suffix=".zip", dir=str(self.control)
+        )
+        os.close(descriptor)
+        temporary_path = Path(temporary_name)
+        try:
+            self._write_directory_zip(source, temporary_path)
+            return self.acquire_file(
+                temporary_path,
+                kind=kind,
+                label=label,
+                media_type="application/zip",
+                original_path=str(source.resolve()),
+            )
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+    def acquisitions(self) -> List[Dict[str, Any]]:
+        """Return provenance records in append order."""
+        if not self.ledger.exists():
+            return []
+        records: List[Dict[str, Any]] = []
+        with self.ledger.open("r", encoding="utf-8") as ledger_file:
+            for line_number, line in enumerate(ledger_file, start=1):
+                try:
+                    records.append(json.loads(line))
+                except json.JSONDecodeError as error:
+                    raise AcquisitionError(
+                        f"invalid acquisition ledger line {line_number}: {error.msg}"
+                    ) from error
+        return records
+
+    @staticmethod
+    def _copy_object_once(source: Path, target: Path, checksum: str) -> None:
+        try:
+            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            if checksum_file(target) != checksum:
+                raise AcquisitionError(f"raw object failed checksum validation: {target}")
+            return
+        with os.fdopen(descriptor, "wb") as target_file, source.open("rb") as source_file:
+            shutil.copyfileobj(source_file, target_file, length=1024 * 1024)
+            target_file.flush()
+            os.fsync(target_file.fileno())
+
+    def _append_record(self, record: Dict[str, Any]) -> None:
+        encoded = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode(
+            "utf-8"
+        )
+        descriptor = os.open(self.ledger, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(descriptor, "ab") as ledger_file:
+            ledger_file.write(encoded)
+            ledger_file.flush()
+            os.fsync(ledger_file.fileno())
+
+    @staticmethod
+    def _validate_directory(source: Path) -> None:
+        for path in source.rglob("*"):
+            if path.is_symlink():
+                raise AcquisitionError(f"refusing symbolic link in directory: {path}")
+            if not path.is_file() and not path.is_dir():
+                raise AcquisitionError(f"unsupported directory entry: {path}")
+
+    @staticmethod
+    def _write_directory_zip(source: Path, destination: Path) -> None:
+        files = sorted(path for path in source.rglob("*") if path.is_file())
+        with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path in files:
+                relative_name = path.relative_to(source).as_posix()
+                info = zipfile.ZipInfo(relative_name, date_time=(1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = 0o100600 << 16
+                archive.writestr(info, path.read_bytes())
