@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 import stat
+import tempfile
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -118,6 +119,27 @@ def _sync_acquisitions(
     connection: sqlite3.Connection, acquisitions: Iterable[Dict[str, Any]]
 ) -> None:
     for acquisition in acquisitions:
+        values = (
+            acquisition["id"],
+            acquisition["acquired_at"],
+            acquisition["kind"],
+            acquisition["original_path"],
+            acquisition["raw_object"],
+            acquisition["sha256"],
+            acquisition["bytes"],
+            acquisition["media_type"],
+            acquisition.get("label"),
+        )
+        indexed = connection.execute(
+            "SELECT id, acquired_at, kind, original_path, raw_object, sha256, "
+            "bytes, media_type, label FROM acquisitions WHERE id = ?",
+            (acquisition["id"],),
+        ).fetchone()
+        if indexed is not None and indexed != values:
+            raise NormalizationError(
+                f"acquisition {acquisition['id']} conflicts with indexed acquisition; "
+                "review restored raw/control, then run 'pkos rebuild'"
+            )
         connection.execute(
             """
             INSERT OR IGNORE INTO acquisitions
@@ -125,17 +147,7 @@ def _sync_acquisitions(
              media_type, label)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (
-                acquisition["id"],
-                acquisition["acquired_at"],
-                acquisition["kind"],
-                acquisition["original_path"],
-                acquisition["raw_object"],
-                acquisition["sha256"],
-                acquisition["bytes"],
-                acquisition["media_type"],
-                acquisition.get("label"),
-            ),
+            values,
         )
 
 
@@ -446,6 +458,11 @@ def _record_job(
 
 def normalize(workspace: Workspace) -> Dict[str, int]:
     """Normalize acquisitions without completed jobs, recording failures."""
+    with workspace.writer_lock():
+        return _normalize_unlocked(workspace)
+
+
+def _normalize_unlocked(workspace: Workspace) -> Dict[str, int]:
     acquisitions = workspace.acquisitions()
     connection = _connect(workspace)
     failures: List[str] = []
@@ -490,11 +507,28 @@ def normalize(workspace: Workspace) -> Dict[str, int]:
 
 
 def rebuild(workspace: Workspace) -> Dict[str, int]:
-    """Delete only the disposable database and recreate it from provenance."""
-    for path in (
-        workspace.database,
-        Path(str(workspace.database) + "-wal"),
-        Path(str(workspace.database) + "-shm"),
-    ):
-        path.unlink(missing_ok=True)
-    return normalize(workspace)
+    """Build separately, then replace derived contents through SQLite backup.
+
+    A malformed ledger, corrupt raw object or interrupted staging build leaves
+    the last usable index untouched. SQLite's backup transaction coordinates
+    promotion with any read-only connections; raw/control are never rewritten.
+    """
+    with workspace.writer_lock():
+        with tempfile.TemporaryDirectory(prefix=".pkos-rebuild-", dir=workspace.derived) as temporary:
+            staged = Workspace(workspace.root)
+            staged.database = Path(temporary) / "pkos.db"
+            counts = _normalize_unlocked(staged)
+            source = sqlite3.connect(staged.database)
+            destination = sqlite3.connect(workspace.database)
+            try:
+                source.backup(destination)
+                destination.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                destination.close()
+                source.close()
+            for sidecar in (
+                Path(str(workspace.database) + "-wal"),
+                Path(str(workspace.database) + "-shm"),
+            ):
+                sidecar.unlink(missing_ok=True)
+            return counts
