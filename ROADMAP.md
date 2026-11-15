@@ -39,6 +39,7 @@ rebuild tests reproduce item, revision, and chunk IDs.
 - [x] Add advisory workspace locking for concurrent writers.
 - [x] Stage rebuild replacements and protect the index via SQLite backup transactions.
 - [x] Add synthetic recovery, concurrency, and restore drill test suite (`tests/test_recovery.py`).
+- [x] Deploy Hugo documentation site to GitHub Pages with automated Markdown sync.
 - [ ] Add database schema migrations and compatibility tests.
 - [ ] Add configurable archive and text-size limits.
 - [ ] Create 25–50 known-answer queries with expected source items.

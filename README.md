@@ -196,6 +196,10 @@ results or citations. Review the restored raw/control pair and explicitly run
 ```bash
 uv run python -m unittest discover -s tests -v
 uv build
+
+# Preview documentation site locally with Hugo:
+python site/sync_docs.py
+hugo server --source site
 ```
 
 The suite uses temporary workspaces and real SQLite databases. It makes no
@@ -211,6 +215,7 @@ representative repository pilot, and defining full-versus-metadata indexing.
 
 ## Documentation
 
+- [Documentation Website](https://ryan258.github.io/PKos/)
 - [Foundation specification](docs/SPEC.md)
 - [Foundation demos](docs/demos.md)
 - [Implementation roadmap](ROADMAP.md)

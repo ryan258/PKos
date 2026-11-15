@@ -118,7 +118,9 @@ uv build
 ```text
 pkos/              Python package and CLI
 tests/             unit and integration tests
-docs/SPEC.md       living product and engineering contract
+docs/              product specifications and worked demos
+site/              Hugo documentation site and markdown sync script
+.github/workflows/ GitHub Actions workflows (including GitHub Pages deployment)
 data/raw/          immutable objects, ignored by git
 data/control/      append-only provenance, ignored by git
 data/derived/      disposable database and generated output, ignored by git
