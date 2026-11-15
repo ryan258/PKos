@@ -214,7 +214,7 @@ sources — the identifiers come back *identical*.
 BEFORE=$(pkos --root ./ws --json search "rotate" \
          | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['chunk_id'])")
 
-pkos --root ./ws rebuild        # drops and re-derives data/derived/pkos.db
+pkos --root ./ws rebuild        # stages clean build and promotes via SQLite backup API
 
 AFTER=$(pkos --root ./ws --json search "rotate" \
         | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['chunk_id'])")
@@ -227,9 +227,12 @@ e3a5ca93-a385-5d71-881f-c26c6d11e09a
 e3a5ca93-a385-5d71-881f-c26c6d11e09a
 ```
 
-Same chunk ID before and after. Item, revision, and chunk IDs are deterministic
-UUIDv5 values derived from content, so `data/derived/` is genuinely throwaway.
-Back up `data/raw/` and `data/control/`; everything else regenerates.
+Same chunk ID before and after. Rebuild stages a fresh index in a temporary
+directory and promotes it transactionally via SQLite's backup API, so an
+interrupted or failing rebuild never damages the last usable index. Item,
+revision, and chunk IDs are deterministic UUIDv5 values derived from content, so
+`data/derived/` is genuinely throwaway. Back up `data/raw/` and `data/control/`;
+everything else regenerates.
 
 ---
 
@@ -289,6 +292,7 @@ pkos --root ./ws --json status
   "database_exists": true,
   "failed_jobs": 1,
   "last_acquired_at": "2026-07-20T01:22:32.456410+00:00",
+  "ledger_exists": true,
   "root": "/Users/you/ws"
 }
 ```

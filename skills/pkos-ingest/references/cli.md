@@ -46,7 +46,8 @@ Normalization JSON includes `acquisitions`, `items`, `revisions`, `chunks`, and
 `failures`. These are workspace totals, not counts processed during that run.
 
 `normalize` records each failed job and exits nonzero if any attempted
-acquisition fails. `status` reports `completed_jobs` and `failed_jobs`.
+acquisition fails. `status` reports `ledger_exists`, `database_exists`,
+`acquisitions`, `last_acquired_at`, `completed_jobs`, and `failed_jobs`.
 
 ## Expected errors
 

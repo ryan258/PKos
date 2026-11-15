@@ -166,6 +166,31 @@ Nested archives, symlinks, non-UTF-8 text, PDFs, and Claude-specific exports are
 not silently approximated. They produce an explicit error until a tested parser
 exists.
 
+## Writer and recovery boundary
+
+Ingest, normalize and rebuild take an advisory workspace writer lock on supported
+Unix hosts. A second writer fails visibly instead of racing. Do not delete
+`data/control/.writer.lock` to bypass a busy writer: the OS releases the lock when
+the process exits, and the file may safely remain. Search/status are read-only.
+
+An interrupted or malformed acquisition ledger is preserved and blocks new
+acquisitions. Stop writers and make a separate before-copy of `data/raw/` and
+`data/control/` before reviewing the reported line. Do not truncate the ledger or
+guess a missing record. An intact final JSON record missing only its newline must
+be deliberately validated before repairing the delimiter. An incomplete record
+needs reconciliation with its raw object; PKOS does not silently repair it.
+
+Rebuild now stages a complete replacement before promoting it with SQLite's
+transactional backup API. Failed validation leaves the previous index usable;
+raw/control remain the canonical backup boundary. The synthetic restore test
+proves the software route, not the owner's encrypted-volume/independent-backup
+readiness. Bulk personal acquisition stays paused behind that separate gate.
+
+If a restored ledger reuses an indexed acquisition ID with different content or
+metadata, incremental normalization stops instead of retaining stale search
+results or citations. Review the restored raw/control pair and explicitly run
+`pkos rebuild` to replace the derived index from that restore.
+
 ## Development
 
 ```bash
@@ -187,10 +212,10 @@ representative repository pilot, and defining full-versus-metadata indexing.
 ## Documentation
 
 - [Foundation specification](docs/SPEC.md)
+- [Foundation demos](docs/demos.md)
 - [Implementation roadmap](ROADMAP.md)
 - [Original master-plan narrative](project.md)
 
 ## Current Status
 
-Foundation vertical slice complete on the `codex/pkos-foundation` branch. See
-the roadmap for verified capabilities and next gates.
+Foundation vertical slice implemented with hardened writer and recovery boundaries (immutable acquisition, advisory writer locking, ledger/restore safety, deterministic normalization, cited FTS search, and staged rebuild promotion). See the roadmap for verified capabilities and next gates.

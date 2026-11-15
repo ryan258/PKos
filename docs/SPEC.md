@@ -42,10 +42,25 @@ objects are never updated or deleted by PKOS.
 `data/control/acquisitions.jsonl` is the append-only provenance ledger. Each line
 records an acquisition UUID, timestamp, source kind, original path, raw object
 path, SHA-256 checksum, byte count, media type, and optional label. This ledger
-is backed up with raw objects and is not derived state.
+is backed up with raw objects and is not derived state. Ledger appends require
+strict type validation, enforce a trailing newline, and fsync both the file and
+the `data/control` directory descriptor. Unterminated or malformed ledgers block
+new acquisitions until reviewed and repaired.
+
+`data/control/.writer.lock` provides an advisory, fail-fast single-writer lock
+using Unix `fcntl.flock` with `O_NOFOLLOW` on supported hosts. Ingest,
+normalization, and rebuild acquire this lock; concurrent writers fail visibly
+without blocking or racing. Search and status operations remain read-only and
+lock-free.
 
 `data/derived/pkos.db` contains disposable normalized state. Schema migrations
-are versioned in code. Foundation tables are:
+are versioned in code. Rebuild stages a complete replacement database in a
+temporary directory inside `data/derived/` and promotes it via SQLite's
+transactional backup API (`source.backup(destination)`). If validation or parsing
+fails during rebuild, the previous working index remains intact and usable. If a
+restored ledger reuses an indexed acquisition ID with conflicting metadata or
+content, incremental normalization halts with an explicit requirement to run
+`pkos rebuild`. Foundation tables are:
 
 - `acquisitions`: imported ledger entries used for joins and validation.
 - `items`: stable logical records derived from an acquisition.
@@ -78,7 +93,8 @@ pkos --root PATH status
 ```
 
 Commands print human-readable output by default and support `--json` for stable,
-machine-readable output. Expected user errors return exit status 2 without a
+machine-readable output (`status` includes `ledger_exists` alongside derived state
+health). Expected user errors return exit status 2 without a
 traceback. Processing failures are recorded and cause a nonzero exit.
 
 ## Tech Stack
@@ -125,6 +141,10 @@ def checksum_file(source_path: Path) -> str:
 - Integration tests use temporary real files and SQLite databases to prove
   ingest idempotence, normalization idempotence, search citations, visible
   failure handling, and rebuild equivalence.
+- Recovery and concurrency tests verify writer-lock exclusion, process-exit lock
+  release, refusal of symlink locks, preservation of interrupted ledgers,
+  staged-rebuild resilience, and synthetic raw/control restore drills that
+  reproduce citations identically without real personal data.
 - CLI tests invoke `python -m pkos` in a subprocess for the critical flow.
 - No test uses the network, the user's real data, or a running Ollama instance.
 
