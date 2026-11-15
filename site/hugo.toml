@@ -1,0 +1,43 @@
+baseURL = 'https://ryan258.github.io/PKos/'
+title = 'PKOS'
+locale = 'en_US'
+disableKinds = ['taxonomy', 'term', 'RSS', 'sitemap']
+
+[markup.goldmark.renderer]
+unsafe = true
+
+[markup.tableOfContents]
+startLevel = 2
+endLevel = 4
+ordered = false
+
+[params]
+title = "PKOS"
+tagline = "Personal Knowledge Operating System"
+description = "A local-first platform for preserving and searching repositories, notes, and AI conversations."
+repo = "https://github.com/ryan258/PKos"
+
+[[menu.main]]
+name = "Overview"
+url = "/"
+weight = 1
+
+[[menu.main]]
+name = "Demos"
+url = "/demos/"
+weight = 2
+
+[[menu.main]]
+name = "Specification"
+url = "/spec/"
+weight = 3
+
+[[menu.main]]
+name = "Roadmap"
+url = "/roadmap/"
+weight = 4
+
+[[menu.main]]
+name = "CLI Reference"
+url = "/cli/"
+weight = 5

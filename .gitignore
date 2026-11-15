@@ -12,3 +12,9 @@ build/
 
 # Personal source material and all generated state stay local.
 data/
+
+# Hugo site build artifacts
+site/public/
+site/resources/
+.hugo_build.lock
+site/.hugo_build.lock
