@@ -100,6 +100,7 @@ def status(workspace: Workspace) -> Dict[str, Any]:
     acquisitions = workspace.acquisitions()
     result: Dict[str, Any] = {
         "root": str(workspace.root),
+        "ledger_exists": workspace.ledger.is_file(),
         "database_exists": workspace.database.is_file(),
         "acquisitions": len(acquisitions),
         "last_acquired_at": acquisitions[-1]["acquired_at"] if acquisitions else None,

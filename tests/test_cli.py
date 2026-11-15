@@ -71,6 +71,21 @@ class CliTests(unittest.TestCase):
             self.assertIn("invalid acquisition ledger line 1", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
 
+    def test_status_reports_ledger_health(self):
+        project_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            base = Path(temporary_directory)
+            source = base / "note.md"
+            source.write_text("status health\n", encoding="utf-8")
+            workspace = base / "workspace"
+            self.run_cli(project_root, workspace, "init")
+            self.run_cli(project_root, workspace, "ingest", "file", str(source), "--kind", "notes")
+            result = self.run_cli(project_root, workspace, "--json", "status")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertTrue(payload["ledger_exists"])
+            self.assertEqual(payload["acquisitions"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

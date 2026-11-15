@@ -73,6 +73,7 @@ class QueryTests(unittest.TestCase):
 
             self.assertEqual(workspace_stats["items"], 1)
             self.assertEqual(workspace_stats["by_kind"], {"notes": 1})
+            self.assertTrue(workspace_status["ledger_exists"])
             self.assertTrue(workspace_status["database_exists"])
             self.assertEqual(workspace_status["acquisitions"], 1)
             self.assertEqual(workspace_status["failed_jobs"], 0)

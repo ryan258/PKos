@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+import threading
 import errno
 import json
 import mimetypes
@@ -70,6 +72,55 @@ class Workspace:
         self.ledger = self.control / "acquisitions.jsonl"
         self.derived = self.root / "data" / "derived"
         self.database = self.derived / "pkos.db"
+        self._writer_mutex = threading.RLock()
+        self._writer_depth = 0
+
+    @contextmanager
+    def writer_lock(self):
+        """Advisory, fail-fast single-writer guard; never steal a stale lock.
+
+        The OS releases flock when its process closes/exits. The lock file is a
+        stable coordination inode, not a PID/sentinel that must be deleted.
+        Reentrant calls on this Workspace are allowed only in the owning thread.
+        """
+        if not self._writer_mutex.acquire(blocking=False):
+            raise AcquisitionError("workspace is busy; retry after its writer finishes")
+        descriptor = None
+        try:
+            if self._writer_depth:
+                self._writer_depth += 1
+                try:
+                    yield
+                finally:
+                    self._writer_depth -= 1
+                return
+            try:
+                import fcntl
+            except ImportError as error:
+                raise AcquisitionError("workspace locking requires a supported Unix host") from error
+            self.initialize()
+            lock_path = self.control / ".writer.lock"
+            flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                descriptor = os.open(lock_path, flags, 0o600)
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    raise AcquisitionError("workspace lock is not a regular file")
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise AcquisitionError("workspace is busy; retry after its writer finishes") from error
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    raise AcquisitionError("workspace lock must not be a symbolic link") from error
+                raise
+            self._writer_depth = 1
+            try:
+                yield
+            finally:
+                self._writer_depth = 0
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+            self._writer_mutex.release()
 
     def initialize(self) -> None:
         """Create workspace directories without replacing existing data."""
@@ -87,6 +138,16 @@ class Workspace:
         original_path: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Copy a regular file into raw storage and append provenance."""
+        with self.writer_lock():
+            return self._acquire_file(
+                source_path, kind=kind, label=label, media_type=media_type,
+                original_path=original_path,
+            )
+
+    def _acquire_file(
+        self, source_path: Path, *, kind: str, label: Optional[str] = None,
+        media_type: Optional[str] = None, original_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
         source = Path(source_path).expanduser()
         if source.is_symlink():
             raise AcquisitionError(f"refusing symbolic link: {source}")
@@ -96,6 +157,17 @@ class Workspace:
             raise AcquisitionError("source kind must not be empty")
 
         self.initialize()
+        # Refuse a damaged/interrupted ledger before adding another object or
+        # joining a fresh JSON record onto an unterminated final record.
+        self.acquisitions()
+        if self.ledger.exists() and self.ledger.stat().st_size:
+            with self.ledger.open("rb") as ledger_file:
+                ledger_file.seek(-1, os.SEEK_END)
+                if ledger_file.read(1) != b"\n":
+                    raise AcquisitionError(
+                        "acquisition ledger has no final newline; preserve raw/control "
+                        "and review the final record before repairing it"
+                    )
         temporary_path, checksum, byte_count = self._stage_source(source)
         try:
             object_path = self.raw_objects / checksum[:2] / checksum
@@ -123,6 +195,12 @@ class Workspace:
         self, source_path: Path, *, kind: str, label: Optional[str] = None
     ) -> Dict[str, Any]:
         """Acquire a directory as a deterministic, non-recursive-safe ZIP."""
+        with self.writer_lock():
+            return self._acquire_directory(source_path, kind=kind, label=label)
+
+    def _acquire_directory(
+        self, source_path: Path, *, kind: str, label: Optional[str] = None
+    ) -> Dict[str, Any]:
         source = Path(source_path).expanduser()
         if source.is_symlink() or not source.is_dir():
             raise AcquisitionError(f"source is not a regular directory: {source}")
@@ -166,7 +244,8 @@ class Workspace:
                     record = json.loads(line)
                 except json.JSONDecodeError as error:
                     raise AcquisitionError(
-                        f"invalid acquisition ledger line {line_number}: {error.msg}"
+                        f"invalid acquisition ledger line {line_number}: {error.msg}; "
+                        "preserve raw/control before reviewing an interrupted append"
                     ) from error
                 validated = self._validate_record(record, line_number)
                 acq_id = validated["id"]
@@ -190,7 +269,7 @@ class Workspace:
                 f"invalid acquisition ledger line {line_number}: missing {', '.join(missing)}"
             )
         for field, expected_type in REQUIRED_ACQUISITION_FIELDS.items():
-            if not isinstance(record[field], expected_type):
+            if type(record[field]) is not expected_type:
                 raise AcquisitionError(
                     f"invalid acquisition ledger line {line_number}: {field} has the wrong type"
                 )
@@ -273,6 +352,11 @@ class Workspace:
             ledger_file.write(encoded)
             ledger_file.flush()
             os.fsync(ledger_file.fileno())
+        dir_fd = os.open(self.control, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
 
     @staticmethod
     def _write_directory_zip(source: Path, destination: Path) -> None:
