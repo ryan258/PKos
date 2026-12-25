@@ -1,8 +1,6 @@
 """Synthetic writer/interruption/restore proofs; no personal source data."""
 import json
-import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
